@@ -1,4 +1,7 @@
-"""SWaT clean-data baseline: Isolation Forest, PCA, OCSVM, LOF (PyOD)."""
+"""
+Clean baseline experiments.
+
+"""
 import argparse
 import json
 import time

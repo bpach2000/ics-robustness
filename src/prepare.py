@@ -1,12 +1,5 @@
 """
-Prepare and clean the SWaT dataset:
-Load SWaT_Dataset_Attack_v0.xlsx using pandas.
-Verify the dataset contains 449,919 observations.
-Remove unnecessary columns, including timestamps from the model inputs.
-Convert labels: Normal = 0, Attack = 1.
-Check for missing values, duplicates, and nonnumeric measurements.
-Identify and remove the seven constant features reported in the paper.
-Confirm that 44 features remain.
+Data cleaning
 
 """
 
