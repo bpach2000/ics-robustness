@@ -1,0 +1,21 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# Research datasets
+data/
+*.xlsx
+*.parquet
+
+# Generated files
+logs/
+results/
+*.pkl
+*.joblib
+
+# Credentials
+.env
+
+# Editor settings
+.vscode/
