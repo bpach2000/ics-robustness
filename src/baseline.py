@@ -1,93 +1,216 @@
 """
-Clean baseline experiments.
+Train PCA, IForest, OCSVM and LOF
 
 """
-import argparse
-import json
-import time
+
 from pathlib import Path
+from time import perf_counter
+
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.metrics import precision_recall_curve, precision_score, recall_score, f1_score, confusion_matrix, roc_auc_score, average_precision_score
-from pyod.models.iforest import IForest
-from pyod.models.pca import PCA
-from pyod.models.ocsvm import OCSVM
-from pyod.models.lof import LOF
+
+from models import (
+    MODEL_NAMES,
+    create_model,
+    select_training_data
+)
+
+from evaluate import (
+    calibrate_threshold,
+    evaluate_model
+)
 
 
-def detector(name, seed):
-    if name == 'iforest': return IForest(n_estimators=100, max_samples=256, random_state=seed)
-    if name == 'pca': return PCA(n_components=0.90, svd_solver='full')
-    if name == 'ocsvm': return OCSVM(kernel='rbf', nu=0.01, gamma='scale')
-    if name == 'lof': return LOF(n_neighbors=20, novelty=True)
-    raise ValueError(name)
+ROOT_DIR = Path(__file__).resolve().parents[1]
+
+DATA_DIR = ROOT_DIR / "data" / "normalized"
+OUTPUT_DIR = ROOT_DIR / "results" / "baseline"
+
+SEEDS = [42, 123, 456]
 
 
-def threshold_from_validation(y, scores):
-    precision, recall, thresholds = precision_recall_curve(y, scores)
-    if not len(thresholds): raise ValueError('No valid thresholds')
-    f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-12)
-    return float(thresholds[int(np.argmax(f1))])
+def load_data(seed):
+
+    seed_dir = DATA_DIR / f"seed_{seed}"
+
+    train = pd.read_parquet(
+        seed_dir / "train_normal.parquet"
+    )
+
+    validation = pd.read_parquet(
+        seed_dir / "validation.parquet"
+    )
+
+    test = pd.read_parquet(
+        seed_dir / "test.parquet"
+    )
+
+    # Verify clean training data
+    assert train["label"].eq(0).all()
+
+    # Separate model features from labels
+    X_train = train.drop(columns=["label"]).to_numpy()
+
+    X_val = validation.drop(columns=["label"]).to_numpy()
+    y_val = validation["label"].to_numpy()
+
+    X_test = test.drop(columns=["label"]).to_numpy()
+    y_test = test["label"].to_numpy()
+
+    # Verify feature dimensions
+    assert X_train.shape[1] == 44
+    assert X_val.shape[1] == 44
+    assert X_test.shape[1] == 44
+
+    return X_train, X_val, y_val, X_test, y_test
+
+
+def run_baseline(name, seed, data):
+
+    X_train, X_val, y_val, X_test, y_test = data
+
+    print(f"\n========== {name} | SEED {seed} ==========")
+
+    # Initialize model
+    model = create_model(name, seed)
+
+    # Select training observations
+    X_fit = select_training_data(
+        X_train,
+        name,
+        seed
+    )
+
+    print("Training shape:", X_fit.shape)
+
+    # Train model
+    print("Training model...", flush=True)
+
+    start = perf_counter()
+
+    model.fit(X_fit)
+
+    training_time = perf_counter() - start
+
+    print(f"Training time: {training_time:.2f} seconds")
+
+    # Calculate validation anomaly scores
+    print("Scoring validation data...", flush=True)
+
+    val_scores = model.decision_function(X_val)
+
+    # Determine threshold using validation data only
+    threshold = calibrate_threshold(
+        y_val,
+        val_scores
+    )
+
+    # Calculate test anomaly scores
+    print("Scoring test data...", flush=True)
+
+    test_scores = model.decision_function(X_test)
+
+    # Evaluate held-out test data
+    metrics = evaluate_model(
+        y_test,
+        test_scores,
+        threshold
+    )
+
+    result = {
+        "model": name,
+        "seed": seed,
+        "contamination_method": "clean",
+        "contamination_budget": 0.0,
+        "training_samples": len(X_fit),
+        "training_time": training_time,
+        **metrics
+    }
+
+    print("\nResults:")
+
+    for key, value in result.items():
+
+        print(f"{key}: {value}")
+
+    return result
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('input', help='Processed CSV produced by prepare.py')
-    p.add_argument('--models', nargs='+', default=['iforest'], choices=['iforest', 'pca', 'ocsvm', 'lof'])
-    p.add_argument('--output', default='clean_baseline_results.csv')
-    
-    args = p.parse_args()
-    df = pd.read_csv(args.input)
-    y = df['label'].to_numpy(dtype=int)
-    X = df.drop(columns=['label', 'timestamp'], errors='ignore').to_numpy(dtype=np.float32)
-    records = []
-    
-    for seed in (42, 123, 456):
-        indices = np.arange(len(y))
-        train_idx, temp_idx = train_test_split(indices, test_size=0.30, stratify=y, random_state=seed)
-        val_idx, test_idx = train_test_split(temp_idx, test_size=0.50, stratify=y[temp_idx], random_state=seed)
-        
-        # Only normal training records are used for detector fitting.
-        train_normal_idx = train_idx[y[train_idx] == 0]
-        scaler = MinMaxScaler().fit(X[train_normal_idx])
-        x_train = scaler.transform(X[train_normal_idx]).astype(np.float32)
-        x_val = scaler.transform(X[val_idx]).astype(np.float32)
-        x_test = scaler.transform(X[test_idx]).astype(np.float32)
-        for name in args.models:
-            
-            # Reproducible 50k training subsample for costly detectors.
-            fit_x = x_train
-            if name in ('ocsvm', 'lof') and len(fit_x) > 50000:
-                rng = np.random.default_rng(seed)
-                fit_x = fit_x[rng.choice(len(fit_x), size=50000, replace=False)]
-            model = detector(name, seed)
-            start = time.perf_counter()
-            model.fit(fit_x)
-            fit_seconds = time.perf_counter() - start
-            
-            # PyOD decision_function: larger scores indicate greater abnormality.
-            val_scores = model.decision_function(x_val)
-            threshold = threshold_from_validation(y[val_idx], val_scores)
-            test_scores = model.decision_function(x_test)
-            predicted = (test_scores >= threshold).astype(int)
-            tn, fp, fn, tp = confusion_matrix(y[test_idx], predicted, labels=[0, 1]).ravel()
-            rec = dict(seed=seed, model=name, condition='clean', train_count=len(fit_x),
-                threshold=threshold, f1=f1_score(y[test_idx], predicted, zero_division=0),
-                precision=precision_score(y[test_idx], predicted, zero_division=0),
-                recall=recall_score(y[test_idx], predicted, zero_division=0),
-                fnr=fn / (fn + tp) if fn + tp else float('nan'),
-                fpr=fp / (fp + tn) if fp + tn else float('nan'),
-                roc_auc=roc_auc_score(y[test_idx], test_scores),
-                average_precision=average_precision_score(y[test_idx], test_scores),
-                fit_seconds=fit_seconds)
-            print(rec, flush=True)
-            records.append(rec)
-            
-            pd.DataFrame(records).to_csv(args.output, index=False)
-    print('\nMean and SD over seeds:')
-    print(pd.DataFrame(records).groupby('model')[['f1','fnr','fpr']].agg(['mean','std']))
 
-if __name__ == '__main__':
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    results = []
+
+    for seed in SEEDS:
+
+        data = load_data(seed)
+
+        for name in MODEL_NAMES:
+
+            output_file = (
+                OUTPUT_DIR / f"{name}_seed_{seed}.csv"
+            )
+
+            # Resume completed experiments
+            if output_file.exists():
+
+                print(
+                    f"Skipping completed run: {name}, {seed}"
+                )
+
+                result = pd.read_csv(
+                    output_file
+                ).iloc[0].to_dict()
+
+            else:
+
+                result = run_baseline(
+                    name,
+                    seed,
+                    data
+                )
+
+                # Save each individual experiment
+                pd.DataFrame([result]).to_csv(
+                    output_file,
+                    index=False
+                )
+
+            results.append(result)
+
+    # Save all experimental results
+    results_df = pd.DataFrame(results)
+
+    results_df.to_csv(
+        OUTPUT_DIR / "baseline_results.csv",
+        index=False
+    )
+
+    # Calculate mean and standard deviation
+    summary = results_df.groupby("model")[
+        [
+            "precision",
+            "recall",
+            "f1",
+            "fnr",
+            "fpr",
+            "roc_auc",
+            "average_precision",
+            "training_time"
+        ]
+    ].agg(["mean", "std"])
+
+    summary.to_csv(
+        OUTPUT_DIR / "baseline_summary.csv"
+    )
+
+    print("\n========== BASELINE SUMMARY ==========")
+
+    print(summary.round(4).to_string())
+
+    print("\nAll baseline experiments complete!")
+
+
+if __name__ == "__main__":
     main()
