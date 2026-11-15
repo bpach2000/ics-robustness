@@ -14,113 +14,162 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "data" / "raw"
 OUTPUT_DIR = ROOT_DIR / "data" / "processed"
 
-# Load original dataset
-print("Loading SWaT dataset...", flush=True)
+INPUT_FILE = DATA_DIR / "SWaT_Dataset_Attack_v0.xlsx"
+OUTPUT_FILE = OUTPUT_DIR / "swat_attack_cleaned.parquet"
 
-df = pd.read_excel(
-    DATA_DIR / "SWaT_Dataset_Attack_v0.xlsx",
-    sheet_name="Combined Data",
-    header=1
-)
 
-print("Raw shape:", df.shape)
+def main():
 
-# Clean column names
-df.columns = df.columns.astype(str).str.strip()
+    # Load original dataset
+    print("Loading SWaT dataset...", flush=True)
 
-# Remove unnamed columns
-df = df.loc[:, ~df.columns.str.startswith("Unnamed:")]
+    df = pd.read_excel(
+        INPUT_FILE,
+        sheet_name="Combined Data",
+        header=1
+    )
 
-print("Columns:", df.columns.tolist())
+    print("Raw shape:", df.shape)
 
-assert "Normal/Attack" in df.columns, "Missing expected label column"
+    # Clean column names
+    df.columns = df.columns.astype(str).str.strip()
 
-# Inspect original labels
-print("Original label counts:")
-print(df["Normal/Attack"].value_counts(dropna=False))
+    # Remove unnamed columns
+    df = df.loc[:, ~df.columns.str.startswith("Unnamed:")]
 
-# Correct label formatting
-raw_labels = (
-    df["Normal/Attack"]
-    .astype("string")
-    .str.lower()
-    .str.replace(r"\s+", "", regex=True)
-)
+    # Check for duplicate column names
+    if df.columns.duplicated().any():
+        raise ValueError("Duplicate column names found")
 
-# Validate labels
-assert raw_labels.isin(["normal", "attack"]).all(), (
-    "Unexpected labels: investigate before proceeding"
-)
+    print("Columns:", df.columns.tolist())
 
-# Convert labels into binary values
-df["label"] = raw_labels.eq("attack").astype("int8")
+    # Validate label column
+    if "Normal/Attack" not in df.columns:
+        raise ValueError("Missing expected label column")
 
-print("Corrected label counts:")
-print(raw_labels.value_counts())
+    print("\nOriginal label counts:")
+    print(df["Normal/Attack"].value_counts(dropna=False))
 
-# Convert timestamp
-ts_cols = [c for c in df if c.lower() == "timestamp"]
+    # Correct label formatting
+    raw_labels = (
+        df["Normal/Attack"]
+        .astype("string")
+        .str.lower()
+        .str.replace(r"\s+", "", regex=True)
+    )
 
-for c in ts_cols:
+    # Explicit spelling corrections, if needed
+    corrections = {
+        "atack": "attack",
+        "attak": "attack",
+        "nomal": "normal"
+    }
+
+    raw_labels = raw_labels.replace(corrections)
+
+    # Validate corrected labels
+    valid_labels = raw_labels.isin(["normal", "attack"])
+
+    if not valid_labels.all():
+        raise ValueError(
+            f"Unexpected labels: {raw_labels[~valid_labels].unique()}"
+        )
+
+    # Convert labels into binary values
+    df["label"] = raw_labels.eq("attack").astype("int8")
+
+    print("\nCorrected label counts:")
+    print(raw_labels.value_counts())
+
+    # Convert timestamp
+    ts_cols = [c for c in df.columns if c.lower() == "timestamp"]
+
+    if len(ts_cols) != 1:
+        raise ValueError("Expected exactly one timestamp column")
+
     df["timestamp"] = pd.to_datetime(
-        df[c].astype(str).str.strip(),
+        df[ts_cols[0]].astype(str).str.strip(),
         dayfirst=True,
         errors="coerce"
     )
 
-if "timestamp" in df:
     invalid = df["timestamp"].isna().sum()
-    print("Unparsed timestamps:", invalid)
 
-# Identify feature columns
-feature_cols = [
-    c for c in df
-    if c not in ("Normal/Attack", "label", "timestamp")
-    and c not in ts_cols
-]
+    print("\nUnparsed timestamps:", invalid)
 
-# Convert features into numeric values
-X = df[feature_cols].apply(pd.to_numeric, errors="coerce")
+    if invalid > 0:
+        raise ValueError("Invalid timestamps found")
 
-# Check for missing or non-numeric values
-missing = X.isna().sum()
+    # Identify sensor and actuator features
+    feature_cols = [
+        c for c in df.columns
+        if c not in ("Normal/Attack", "label", "timestamp")
+        and c not in ts_cols
+    ]
 
-print("Missing numeric values:")
-print(missing[missing > 0].to_dict())
+    # Convert features into numeric values
+    X = df[feature_cols].apply(pd.to_numeric, errors="coerce")
 
-if missing.any():
-    raise ValueError("Missing or non-numeric sensor values found")
+    # Validate numerical data
+    missing = X.isna().sum()
 
-# Identify constant features for inspection
-constant = X.columns[X.nunique(dropna=False) <= 1].tolist()
+    print("\nMissing numeric values:")
+    print(missing[missing > 0].to_dict())
 
-print("Constant columns:", constant)
-print("Number of constant columns:", len(constant))
-print("Potential retained features:", X.shape[1] - len(constant))
+    if missing.any():
+        raise ValueError("Missing or non-numeric sensor values found")
 
-# Keep all features until after dataset splitting
-result = X.copy()
+    if not np.isfinite(X.to_numpy()).all():
+        raise ValueError("Infinite feature values found")
 
-# Add binary labels
-result["label"] = df["label"]
+    # Identify constant features for analysis
+    constant = X.columns[X.nunique(dropna=False) <= 1].tolist()
 
-# Preserve timestamps as metadata
-if "timestamp" in df:
+    print("\nConstant columns:", constant)
+    print("Number of constant columns:", len(constant))
+    print("Total retained features:", X.shape[1])
+
+    # Preserve ALL features
+    result = X.copy()
+
+    # Add metadata and binary labels
     result.insert(0, "timestamp", df["timestamp"])
+    result["label"] = df["label"]
 
-# Create output directory
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    # Check dataset dimensions against paper
+    print("\nReproduction checks:")
 
-# Save processed dataset
-output_path = OUTPUT_DIR / "swat_attack_cleaned.parquet"
+    if len(result) != 449919:
+        print("WARNING: Row count differs from paper")
 
-result.to_parquet(output_path, index=False)
+    if X.shape[1] != 51:
+        print("WARNING: Original feature count differs")
 
-# Final report
-print("Saved:", output_path)
-print("Final shape:", result.shape)
-print("Rows:", len(result))
-print("Features:", X.shape[1])
-print("Label counts:", result["label"].value_counts().to_dict())
+    if X.shape[1] - len(constant) != 44:
+        print("WARNING: Nonconstant feature count differs from paper")
 
-print("Preprocessing complete!")
+    # Save cleaned dataset
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    print("\nSaving cleaned dataset...", flush=True)
+
+    result.to_parquet(OUTPUT_FILE, index=False)
+
+    # Final report
+    print("\n========== DATA PREPARATION SUMMARY ==========")
+
+    print("Saved:", OUTPUT_FILE)
+    print("Final shape:", result.shape)
+    print("Rows:", len(result))
+    print("Features:", X.shape[1])
+    print("Constant features:", len(constant))
+    print("Missing values:", result.isna().sum().sum())
+    print("Label counts:", result["label"].value_counts().to_dict())
+    print("Start time:", result["timestamp"].min())
+    print("End time:", result["timestamp"].max())
+
+    print("\nPreprocessing complete!")
+
+
+if __name__ == "__main__":
+    main()
