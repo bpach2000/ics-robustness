@@ -15,7 +15,7 @@ DATA_DIR = ROOT_DIR / "data" / "raw"
 OUTPUT_DIR = ROOT_DIR / "data" / "processed"
 
 INPUT_FILE = DATA_DIR / "SWaT_Dataset_Attack_v0.xlsx"
-OUTPUT_FILE = OUTPUT_DIR / "swat_attack_cleaned.parquet"
+OUTPUT_FILE = OUTPUT_DIR / "swat_attack_cleaned.csv"
 
 
 def main():
