@@ -1,4 +1,12 @@
 
+"""
+Contaminated training data -> isolation forest (assign anomly score to each
+observation) -> Remove a fixed percentage -> train LOF (evaluate attack detection)
+
+Limitation:
+Issue is using amount of known contamination data, in practice we don't know this.
+"""
+
 from pathlib import Path
 from time import perf_counter
 

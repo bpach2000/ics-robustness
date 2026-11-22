@@ -1,4 +1,0 @@
-"""
-Your research contribution.
-
-"""
