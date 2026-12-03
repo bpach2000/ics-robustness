@@ -1,6 +1,6 @@
-"""
-Three contamination methods.
 
+"""
+Three contamination methods with optional provenance tracking.
 """
 
 import numpy as np
@@ -17,14 +17,13 @@ BUDGETS = [0.01, 0.03, 0.05, 0.10]
 NOISE_LEVEL = 0.15
 
 
-def random_injection(X_clean, X_attack, budget, seed):
-
+def random_injection(
+    X_clean, X_attack, budget, seed, return_mask=False
+):
     rng = np.random.default_rng(seed)
 
     # Calculate contamination budget
     k = int(budget * len(X_clean))
-
-    # Do not exceed the available attack pool
     k = min(k, len(X_attack))
 
     # Randomly select attack observations
@@ -41,20 +40,25 @@ def random_injection(X_clean, X_attack, budget, seed):
         [X_clean, injected]
     )
 
+    if return_mask:
+        mask = np.zeros(len(X_contaminated), dtype=bool)
+        mask[len(X_clean):] = True
+
+        return X_contaminated, k, mask
+
     return X_contaminated, k
 
 
-def similarity_injection(X_clean, X_attack, budget):
-
+def similarity_injection(
+    X_clean, X_attack, budget, return_mask=False
+):
     k = int(budget * len(X_clean))
-
     k = min(k, len(X_attack))
 
     # Calculate the clean training centroid
     centroid = X_clean.mean(axis=0)
 
-    # Euclidean distance from each attack
-    # observation to the clean centroid
+    # Calculate distance from each attack to the centroid
     distances = np.linalg.norm(
         X_attack - centroid,
         axis=1
@@ -72,16 +76,23 @@ def similarity_injection(X_clean, X_attack, budget):
         [X_clean, injected]
     )
 
+    if return_mask:
+        mask = np.zeros(len(X_contaminated), dtype=bool)
+        mask[len(X_clean):] = True
+
+        return X_contaminated, k, mask
+
     return X_contaminated, k
 
 
-def feature_noise_injection(X_clean, budget, seed):
-
+def feature_noise_injection(
+    X_clean, budget, seed, return_mask=False
+):
     rng = np.random.default_rng(seed)
 
     k = int(budget * len(X_clean))
 
-    # Copy the original data
+    # Copy original data
     X_contaminated = X_clean.copy()
 
     # Select normal observations to modify
@@ -110,27 +121,60 @@ def feature_noise_injection(X_clean, budget, seed):
         1.0
     )
 
+    if return_mask:
+        mask = np.zeros(len(X_clean), dtype=bool)
+        mask[indices] = True
+
+        return X_contaminated, k, mask
+
     return X_contaminated, k
 
 
-def contaminate(X_clean, X_attack, method, budget, seed):
+def contaminate(
+    X_clean,
+    X_attack,
+    method,
+    budget,
+    seed,
+    return_mask=False
+):
+    # Handle clean training data
+    if budget == 0 or method == "clean":
 
-    if method == "random":
+        X_contaminated = X_clean.copy()
+
+        if return_mask:
+            mask = np.zeros(len(X_clean), dtype=bool)
+            return X_contaminated, 0, mask
+
+        return X_contaminated, 0
+
+    elif method == "random":
 
         return random_injection(
-            X_clean, X_attack, budget, seed
+            X_clean,
+            X_attack,
+            budget,
+            seed,
+            return_mask=return_mask
         )
 
     elif method == "similarity":
 
         return similarity_injection(
-            X_clean, X_attack, budget
+            X_clean,
+            X_attack,
+            budget,
+            return_mask=return_mask
         )
 
     elif method == "feature_noise":
 
         return feature_noise_injection(
-            X_clean, budget, seed
+            X_clean,
+            budget,
+            seed,
+            return_mask=return_mask
         )
 
     else:
